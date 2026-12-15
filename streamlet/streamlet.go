@@ -168,13 +168,12 @@ func (sl *Streamlet) ProcessLocalTmo(view types.View) {
 
 func (sl *Streamlet) MakeProposal(view types.View, payload []*message.Transaction) *blockchain.Block {
 	prevID := sl.forkChoice()
-	block := blockchain.BuildProposal(view, &blockchain.QC{
+	return blockchain.BuildTransactionBlock(view, &blockchain.QC{
 		View:      0,
 		BlockID:   prevID,
 		AggSig:    nil,
 		Signature: nil,
 	}, prevID, payload, sl.ID())
-	return block
 }
 
 func (sl *Streamlet) forkChoice() crypto.Identifier {
@@ -220,7 +219,7 @@ func (sl *Streamlet) processCertificate(qc *blockchain.QC) {
 	err = sl.updateNotarizedChain(qc)
 	if err != nil {
 		// the corresponding block does not exist
-		log.Debugf("[%v] cannot notarize the block, %x: %w", sl.ID(), qc.BlockID, err)
+		log.Debugf("[%v] cannot notarize the block, %x: %v", sl.ID(), qc.BlockID, err)
 		return
 	}
 	sl.pm.AdvanceView(qc.View)

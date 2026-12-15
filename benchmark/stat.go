@@ -6,8 +6,6 @@ import (
 	"os"
 	"sort"
 	"time"
-
-	"github.com/gitferry/bamboo/log"
 )
 
 // Stat stores the statistics data for benchmarking results
@@ -44,13 +42,13 @@ func (s Stat) String() string {
 
 // Statistic function creates Stat object from raw latency data
 func Statistic(latency []time.Duration) Stat {
-	log.Debugf("stat1")
-	ms := make([]float64, 0)
+	if len(latency) == 0 {
+		return Stat{}
+	}
+	ms := make([]float64, 0, len(latency))
 	for _, l := range latency {
-		log.Debugf("lat:", l)
 		ms = append(ms, float64(l.Nanoseconds())/1000000.0)
 	}
-	log.Debugf("stat2")
 	sort.Float64s(ms)
 	sum := 0.0
 	for _, m := range ms {

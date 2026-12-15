@@ -38,8 +38,6 @@ type Benchmark struct {
 	latency   []time.Duration // latency per operation
 	startTime time.Time
 	counter   int
-
-	wait sync.WaitGroup // waiting for all generated keys to complete
 }
 
 // NewBenchmark returns new Benchmark object given implementation of DB interface
@@ -54,92 +52,77 @@ func NewBenchmark(db DB) *Benchmark {
 	return b
 }
 
-// Run starts the main logic of benchmarking
+// Run sends the configured workload and reports the latency of successful writes.
 func (b *Benchmark) Run() {
-	var genCount, sendCount, confirmCount uint64
-
-	b.latency = make([]time.Duration, 0)
-	keys := make(chan int, b.Concurrency)
-	latencies := make(chan time.Duration, 1000)
-	defer close(latencies)
-	go b.collect(latencies)
-
-	for i := 0; i < b.Concurrency; i++ {
-		go b.worker(keys, latencies)
+	if err := b.db.Init(); err != nil {
+		log.Errorf("cannot initialize benchmark database: %v", err)
+		return
 	}
-	log.Debugf("begin run")
-	b.db.Init()
+	b.latency = nil
+	concurrency := max(1, b.Concurrency)
+	keys := make(chan int, concurrency)
+	latencies := make(chan time.Duration, 1000)
+	collected := make(chan struct{})
+	go func() {
+		defer close(collected)
+		for latency := range latencies {
+			b.latency = append(b.latency, latency)
+		}
+	}()
+
+	var workers sync.WaitGroup
+	workers.Add(concurrency)
+	for i := 0; i < concurrency; i++ {
+		go func() {
+			defer workers.Done()
+			b.worker(keys, latencies)
+		}()
+	}
+
 	b.startTime = time.Now()
+	sent := 0
 	if b.T > 0 {
-		timer := time.NewTimer(time.Second * time.Duration(b.T))
-	loop:
+		timer := time.NewTimer(time.Duration(b.T) * time.Second)
+		defer timer.Stop()
+	send:
 		for {
+			key := b.next()
 			select {
 			case <-timer.C:
-				log.Infof("Benchmark stops")
-				break loop
-			default:
-				b.wait.Add(1)
-				//log.Debugf("is generating key No.%v", j)
-				k := b.next()
-				genCount++
-				keys <- k
-				sendCount++
-				//log.Debugf("generated key No.%v", j-1)
+				break send
+			case keys <- key:
+				sent++
 			}
 		}
 	} else {
-		for i := 0; i < b.N; i++ {
-			b.wait.Add(1)
+		for ; sent < b.N; sent++ {
 			keys <- b.next()
 		}
-		log.Debugf("wait here")
-		// b.wait.Wait()
 	}
-	t := time.Now().Sub(b.startTime)
-	b.db.Stop()
 	close(keys)
+	workers.Wait()
+	close(latencies)
+	<-collected
+	elapsed := time.Since(b.startTime)
+	if err := b.db.Stop(); err != nil {
+		log.Errorf("cannot stop benchmark database: %v", err)
+	}
 	stat := Statistic(b.latency)
-	confirmCount = uint64(len(b.latency))
-	log.Infof("Concurrency = %d", b.Concurrency)
-	log.Infof("Benchmark Time = %v\n", t)
-	log.Infof("Throughput = %f\n", float64(len(b.latency))/t.Seconds())
-	log.Infof("genCount: %d, sendCount: %d, confirmCount: %d", genCount, sendCount, confirmCount)
+	log.Infof("Concurrency = %d", concurrency)
+	log.Infof("Benchmark Time = %v", elapsed)
+	log.Infof("Throughput = %f", float64(stat.Size)/elapsed.Seconds())
+	log.Infof("genCount: %d, sendCount: %d, confirmCount: %d", sent, sent, stat.Size)
 	log.Info(stat)
-
-	//stat.WriteFile("latency")
-	//b.History.WriteFile("history")
 }
 
 func (b *Benchmark) worker(keys <-chan int, result chan<- time.Duration) {
-	//var s time.Time
-	//var e time.Time
-	//var v int
-	//var err error
-	for k := range keys {
-		//op := new(operation)
-		//v = rand.Int()
-		//s = time.Now()
-		// 设置随机数生成器的种子
-		rand.Seed(time.Now().UnixNano())
+	for key := range keys {
 		value := make([]byte, config.GetConfig().PayloadSize)
 		rand.Read(value)
-		//rand.Read(value)
-		_ = b.db.Write(k, value)
-		//res, err := strconv.Atoi(r)
-		//log.Debugf("latency is %v", time.Duration(res)*time.Nanosecond)
-		//e = time.Now()
-		//op.input = v
-		//op.start = s.Sub(b.startTime).Nanoseconds()
-		//if err == nil {
-		//op.end = e.Sub(b.startTime).Nanoseconds()
-		//result <- e.Sub(s)
-		//result <- time.Duration(res) * time.Nanosecond
-		//} else {
-		//op.end = math.MaxInt64
-		//log.Error(err)
-		//}
-		//b.History.AddOperation(k, op)
+		start := time.Now()
+		if err := b.db.Write(key, value); err == nil {
+			result <- time.Since(start)
+		}
 	}
 }
 
@@ -159,13 +142,4 @@ func (b *Benchmark) next() int {
 	}
 
 	return key
-}
-
-func (b *Benchmark) collect(latencies <-chan time.Duration) {
-	log.Debug("bench collect")
-	for t := range latencies {
-		log.Debug("add lat")
-		b.latency = append(b.latency, t)
-		b.wait.Done()
-	}
 }

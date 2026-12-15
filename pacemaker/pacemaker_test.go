@@ -75,11 +75,14 @@ func TestRemoteTmo4(t *testing.T) {
 		NodeID: "3",
 	}
 	isBuilt, tc = pm.ProcessRemoteTmo(tmo3)
+	require.True(t, isBuilt)
+	require.NotNil(t, tc)
+	require.EqualValues(t, 2, tc.View)
 	tmo4 := &TMO{
 		View:   2,
 		NodeID: "4",
 	}
 	isBuilt, tc = pm.ProcessRemoteTmo(tmo4)
 	require.False(t, isBuilt)
-	require.NotNil(t, tc)
+	require.Nil(t, tc)
 }

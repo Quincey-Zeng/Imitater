@@ -93,7 +93,7 @@ func (hs *HotStuff) ProcessBlock(block *blockchain.Block) error {
 
 	shouldVote, err := hs.votingRule(block)
 	if err != nil {
-		log.Errorf("[%v] cannot decide whether to vote the block, %w", hs.ID(), err)
+		log.Errorf("[%v] cannot decide whether to vote the block, %v", hs.ID(), err)
 		return err
 	}
 	if !shouldVote {
@@ -185,7 +185,7 @@ func (hs *HotStuff) forkChoice() *blockchain.QC {
 	parBlockID := hs.GetHighQC().BlockID
 	parBlock, err := hs.bc.GetBlockByID(parBlockID)
 	if err != nil {
-		log.Warningf("cannot get parent block of block id: %x: %w", parBlockID, err)
+		log.Warningf("cannot get parent block of block id: %x: %v", parBlockID, err)
 	}
 	if parBlock.QC.View < hs.preferredView {
 		choice = hs.GetHighQC()
@@ -258,7 +258,7 @@ func (hs *HotStuff) processCertificate(qc *blockchain.QC) {
 	// forked blocks are found when pruning
 	committedBlocks, forkedBlocks, err := hs.bc.CommitBlock(block.ID, hs.pm.GetCurView())
 	if err != nil {
-		log.Errorf("[%v] cannot commit blocks, %w", hs.ID(), err)
+		log.Errorf("[%v] cannot commit blocks, %v", hs.ID(), err)
 		return
 	}
 	log.Debugf("try to commit block in view%d,%x", block.View, block.ID)

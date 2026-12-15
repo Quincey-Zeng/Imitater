@@ -112,7 +112,7 @@ func (f *Fhs) ProcessBlock(block *blockchain.Block) error {
 
 	shouldVote, err := f.votingRule(block)
 	if err != nil {
-		log.Errorf("cannot decide whether to vote the block, %w", err)
+		log.Errorf("cannot decide whether to vote the block, %v", err)
 		return err
 	}
 	if !shouldVote {
@@ -193,8 +193,7 @@ func (f *Fhs) ProcessLocalTmo(view types.View) {
 
 func (f *Fhs) MakeProposal(view types.View, payload []*message.Transaction) *blockchain.Block {
 	qc := f.forkChoice()
-	block := blockchain.BuildProposal(view, qc, qc.BlockID, payload, f.ID())
-	return block
+	return blockchain.BuildTransactionBlock(view, qc, qc.BlockID, payload, f.ID())
 }
 
 func (f *Fhs) forkChoice() *blockchain.QC {

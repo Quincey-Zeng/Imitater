@@ -1,71 +1,60 @@
 package benchmark
 
 import (
+	"errors"
 	"sync"
 	"testing"
-
-	"github.com/ailidani/paxi/log"
 )
 
-type FakeDB struct {
-	start int
-	end   int
-	local int
-	total int
-
-	lock sync.Mutex
+type benchmarkTestDB struct {
+	mu           sync.Mutex
+	writes       int
+	writesAtStop int
+	writeErr     error
 }
 
-func (f *FakeDB) Init() error {
+func (*benchmarkTestDB) Init() error { return nil }
+
+func (db *benchmarkTestDB) Stop() error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	db.writesAtStop = db.writes
 	return nil
 }
 
-func (f *FakeDB) Stop() error {
-	log.Infof("local / total = %d / %d = %f", f.local, f.total, float64(f.local)/float64(f.total))
-	return nil
-}
-
-func (f *FakeDB) Read(key int) (int, error) {
-	//log.Debugf("Read %d", key)
-	f.lock.Lock()
-	f.total++
-	if key >= f.start && key <= f.end {
-		f.local++
-
-	}
-	f.lock.Unlock()
-	return 0, nil
-}
-
-func (f *FakeDB) Write(key, value int) error {
-	//log.Debugf("Write %d", key)
-	f.lock.Lock()
-	f.total++
-	if key >= f.start && key <= f.end {
-		f.local++
-
-	}
-	f.lock.Unlock()
-	return nil
+func (db *benchmarkTestDB) Write(_ int, _ []byte) error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	db.writes++
+	return db.writeErr
 }
 
 func TestBenchmark(t *testing.T) {
-	start := 200
-	end := 400
+	for _, test := range []struct {
+		name      string
+		writeErr  error
+		confirmed int
+	}{
+		{name: "successful writes", confirmed: 100},
+		{name: "no successful writes", writeErr: errors.New("write failed")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db := &benchmarkTestDB{writeErr: test.writeErr}
+			b := NewBenchmark(db)
+			b.Bconfig = DefaultBConfig()
+			b.Distribution = "uniform"
+			b.T = 0
+			b.N = 100
+			b.Concurrency = 4
 
-	f := new(FakeDB)
-	f.start = start
-	f.end = end
+			b.Run()
 
-	b := NewBenchmark(f)
-	b.Min = start
-	b.K = 1000
-	b.Distribution = "normal"
-	b.Mu = 300
-	b.Sigma = 50
-	b.T = 0
-	b.N = 10000
-	b.LinearizabilityCheck = false
-
-	b.Run()
+			if db.writesAtStop != b.N {
+				t.Fatalf("database stopped after %d writes, want %d", db.writesAtStop, b.N)
+			}
+			if len(b.latency) != test.confirmed {
+				t.Fatalf("recorded %d latencies, want %d", len(b.latency), test.confirmed)
+			}
+		})
+	}
 }

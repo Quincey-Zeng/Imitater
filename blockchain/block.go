@@ -155,6 +155,18 @@ func BuildBlock(proposal *Proposal, payload *Payload) *Block {
 	}
 }
 
+// BuildTransactionBlock wraps a batch of transactions in the current block format.
+func BuildTransactionBlock(view types.View, qc *QC, prevID crypto.Identifier, transactions []*message.Transaction, proposer identity.NodeID) *Block {
+	payload := &Payload{}
+	if len(transactions) > 0 {
+		microblock := NewMicroblock(crypto.Identifier{}, transactions)
+		microblock.Sender = proposer
+		payload.MicroblockList = []*MicroBlock{microblock}
+	}
+	proposal := BuildProposal(view, qc, prevID, payload.GenerateHashList(), proposer)
+	return BuildBlock(proposal, payload)
+}
+
 func NewMicroblock(proposalID crypto.Identifier, txnList []*message.Transaction) *MicroBlock {
 	mb := new(MicroBlock)
 	mb.ProposalID = proposalID

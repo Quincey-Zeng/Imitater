@@ -168,13 +168,12 @@ func (lb *Lbft) ProcessLocalTmo(view types.View) {
 
 func (lb *Lbft) MakeProposal(view types.View, payload []*message.Transaction) *blockchain.Block {
 	prevID := lb.forkChoice()
-	block := blockchain.BuildProposal(view, &blockchain.QC{
+	return blockchain.BuildTransactionBlock(view, &blockchain.QC{
 		View:      0,
 		BlockID:   prevID,
 		AggSig:    nil,
 		Signature: nil,
 	}, prevID, payload, lb.ID())
-	return block
 }
 
 func (lb *Lbft) forkChoice() crypto.Identifier {
@@ -220,7 +219,7 @@ func (lb *Lbft) processCertificate(qc *blockchain.QC) {
 	err = lb.updateNotarizedChain(qc)
 	if err != nil {
 		// the corresponding block does not exist
-		log.Debugf("[%v] cannot notarize the block, %x: %w", lb.ID(), qc.BlockID, err)
+		log.Debugf("[%v] cannot notarize the block, %x: %v", lb.ID(), qc.BlockID, err)
 		return
 	}
 	lb.pm.AdvanceView(qc.View)
