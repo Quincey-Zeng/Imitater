@@ -117,6 +117,7 @@ type transport struct {
 	uri              *url.URL
 	send             chan interface{}
 	recv             chan interface{}
+	statsMu          sync.Mutex
 	startSendingTime time.Time
 	startRecvTime    time.Time
 	totalSentBits    int64
@@ -161,14 +162,28 @@ func (t *transport) Dial() error {
 			var buf bytes.Buffer
 			enc := gob.NewEncoder(&buf)
 			enc.Encode(&m)
-			t.totalSentBits += int64(buf.Len()) * 8
+			t.recordSentBytes(buf.Len())
 		}
 	}(conn)
 
 	return nil
 }
 
+func (t *transport) recordSentBytes(n int) {
+	t.statsMu.Lock()
+	t.totalSentBits += int64(n) * 8
+	t.statsMu.Unlock()
+}
+
+func (t *transport) recordRecvBytes(n int) {
+	t.statsMu.Lock()
+	t.totalRecvBits += int64(n) * 8
+	t.statsMu.Unlock()
+}
+
 func (t *transport) SendBitsCount() int64 {
+	t.statsMu.Lock()
+	defer t.statsMu.Unlock()
 	rate := int64(float64(t.totalSentBits) / time.Now().Sub(t.startSendingTime).Seconds())
 	t.totalSentBits = 0
 	t.startSendingTime = time.Now()
@@ -176,6 +191,8 @@ func (t *transport) SendBitsCount() int64 {
 }
 
 func (t *transport) RecvBitsCount() int64 {
+	t.statsMu.Lock()
+	defer t.statsMu.Unlock()
 	rate := int64(float64(t.totalRecvBits) / time.Now().Sub(t.startRecvTime).Seconds())
 	t.totalRecvBits = 0
 	t.startRecvTime = time.Now()
@@ -228,7 +245,7 @@ func (t *tcp) Listen() {
 						var buf bytes.Buffer
 						enc := gob.NewEncoder(&buf)
 						enc.Encode(&m)
-						t.totalRecvBits += int64(buf.Len()) * 8
+						t.recordRecvBytes(buf.Len())
 					}
 				}
 			}(conn)
@@ -267,7 +284,7 @@ func (u *udp) Dial() error {
 			if err != nil {
 				log.Error(err)
 			}
-			u.totalSentBits += int64(w.Len()) * 8
+			u.recordSentBytes(w.Len())
 			w.Reset()
 		}
 	}(conn)
@@ -299,7 +316,7 @@ func (u *udp) Listen() {
 					continue
 				}
 				r := bytes.NewReader(packet)
-				u.totalRecvBits += int64(r.Len()) * 8
+				u.recordRecvBytes(r.Len())
 				var m interface{}
 				gob.NewDecoder(r).Decode(&m)
 				u.recv <- m

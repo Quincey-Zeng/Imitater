@@ -90,6 +90,8 @@ func NewSyncSocket(id identity.NodeID, addrs map[identity.NodeID]string) Socket 
 
 // in Mbps
 func (s *socket) SendRate() float64 {
+	s.lock.RLock()
+	defer s.lock.RUnlock()
 	var totalRate int64
 	for _, t := range s.nodes {
 		totalRate += t.SendBitsCount()
@@ -99,6 +101,8 @@ func (s *socket) SendRate() float64 {
 
 // in Mbps
 func (s *socket) RecvRate() float64 {
+	s.lock.RLock()
+	defer s.lock.RUnlock()
 	return float64(s.nodes[s.id].RecvBitsCount()) / 1024 / 1024
 }
 

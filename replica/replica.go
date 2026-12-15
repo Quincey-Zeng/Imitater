@@ -4,6 +4,7 @@ import (
 	"encoding/gob"
 	"fmt"
 	"math/rand"
+	"sync"
 	"time"
 
 	"github.com/gitferry/bamboo/crypto"
@@ -37,10 +38,11 @@ type Replica struct {
 	start           chan bool // signal to start the node
 	isStarted       atomic.Bool
 	isByz           bool
-	timer           *time.Timer // timeout for each view
 	committedBlocks chan *blockchain.Block
 	forkedBlocks    chan *blockchain.Block
 	eventChan       chan interface{}
+	stateMu         sync.Mutex // protects replica state shared by message handlers and consensus events
+	commitMu        sync.Mutex // protects DisMem commit coordination and commitment statistics
 
 	// highPriorityChan chan interface{}
 	// lowPriorityChan  chan interface{}
@@ -199,6 +201,15 @@ func NewReplica(id identity.NodeID, alg string, isByz bool) *Replica {
 // it first checks if the referred microblocks exist in the mempool
 // and requests the missing ones
 func (r *Replica) HandleProposal(proposal blockchain.Proposal) {
+	r.stateMu.Lock()
+	block := r.handleProposal(proposal)
+	r.stateMu.Unlock()
+	if block != nil {
+		r.eventChan <- *block
+	}
+}
+
+func (r *Replica) handleProposal(proposal blockchain.Proposal) *blockchain.Block {
 	r.receivedNo++
 	r.startSignal()
 	r.totalProposeDuration += time.Now().Sub(proposal.Timestamp)
@@ -238,10 +249,9 @@ func (r *Replica) HandleProposal(proposal blockchain.Proposal) {
 	if block != nil {
 		// log.Debugf("[%v] a block is ready, view: %v, id: %x", r.ID(), proposal.View, proposal.ID)
 		if config.Configuration.MemType == "dis" {
-			r.pendingFinishedBlockMap[block.ID] = block
+			r.finishDisBlock(block)
 		}
-		r.eventChan <- *block
-		return
+		return block
 	}
 	r.pendingBlockMap[proposal.ID] = pendingBlock
 	// log.Debugf("[%v] %v microblocks are missing in id: %x", r.ID(), pendingBlock.MissingCount(), proposal.ID)
@@ -249,16 +259,8 @@ func (r *Replica) HandleProposal(proposal blockchain.Proposal) {
 		r.missingMBs[mbid] = proposal.ID
 		// log.Debugf("[%v] a microblock is missing, id: %x", r.ID(), mbid)
 	}
-	if config.Configuration.MemType == "ack" {
-		block = blockchain.BuildBlock(pendingBlock.Proposal, pendingBlock.Payload)
-		r.eventChan <- *block
-		return
-	}
-	if config.Configuration.MemType == "dis" {
-		//todo: 这里可以修改，将block的hash等关键参数保证不变就好了，payload无所谓。尝试简化，删掉payload
-		block = blockchain.BuildBlock(pendingBlock.Proposal, pendingBlock.Payload)
-		r.eventChan <- *block
-		return
+	if config.Configuration.MemType == "ack" || config.Configuration.MemType == "dis" {
+		return blockchain.BuildBlock(pendingBlock.Proposal, pendingBlock.Payload)
 	}
 	missingRequest := message.MissingMBRequest{
 		RequesterID:   r.ID(),
@@ -267,34 +269,43 @@ func (r *Replica) HandleProposal(proposal blockchain.Proposal) {
 	}
 	// log.Debugf("send missingRequest")
 	r.Send(proposal.Proposer, missingRequest)
-
+	return nil
 }
 
 // HandleMicroblock handles microblocks from replicas
 // it first checks if the relevant proposal is pending
 // if so, tries to complete the block
 func (r *Replica) HandleMicroblock(mb blockchain.MicroBlock) {
+	r.stateMu.Lock()
+	block := r.handleMicroblock(mb)
+	r.stateMu.Unlock()
+	if block != nil {
+		r.eventChan <- *block
+	}
+}
+
+func (r *Replica) handleMicroblock(mb blockchain.MicroBlock) *blockchain.Block {
 	r.startSignal()
 	// gossip
 	//if a quorum of acks is not reached, gossip the microblock
-	go func() {
+	go func(mb blockchain.MicroBlock) {
 		if config.Configuration.Gossip == true && !mb.IsRequested && r.ID() != config.Configuration.Master {
 			mb.Hops++
 			if mb.Hops <= config.Configuration.R {
 				r.otherMBChan <- mb
 			}
 		}
-	}()
+	}(mb)
 	// 若这个mb是由其他人委任分发的，则帮忙分发。
 	if config.Configuration.LoadBalance && mb.IsForward {
 		mb.IsForward = false
 		r.Broadcast(mb)
-		return
+		return nil
 	}
 	_, ok := r.receivedMBs[mb.Hash]
 	if ok {
 		r.totalRedundantMBs++
-		return
+		return nil
 	}
 	defer r.kickOff()
 	r.totalDisseminationTime += time.Now().Sub(mb.Timestamp)
@@ -315,14 +326,14 @@ func (r *Replica) HandleMicroblock(mb blockchain.MicroBlock) {
 			// log.Debugf("[%v] received a microblock %x for pending proposal %x", r.ID(), mb.Hash, proposalID)
 			r.missingMicroblocks++
 			block := pd.AddMicroblock(&mb)
+			delete(r.missingMBs, mb.Hash)
 			if block != nil {
 				// log.Debugf("[%v] a block is ready, view: %v, id: %x", r.ID(), pd.Proposal.View, pd.Proposal.ID)
-				delete(r.pendingBlockMap, mb.ProposalID)
-				delete(r.missingMBs, mb.Hash)
+				delete(r.pendingBlockMap, proposalID)
 				if config.Configuration.Gossip == true && config.Configuration.MemType == "ack" {
-					return
+					return nil
 				}
-				r.eventChan <- *block
+				return block
 			}
 		}
 	} else {
@@ -342,15 +353,18 @@ func (r *Replica) HandleMicroblock(mb blockchain.MicroBlock) {
 			if leader != r.ID() {
 				r.Send(leader, blockchain.MakeAck(r.ID(), mb.Hash))
 			} else {
-				r.HandleAck(*ack)
+				r.processAcks(ack)
 			}
 		}
 	}
+	return nil
 }
 
 // TODO 如果发现在保存的MBChunk里已有，则重新触发broadcast，chunkid对应节点编号,广播掉
 // 处理收到MB-Dis消息
 func (r *Replica) HandleMBChunk(mbc blockchain.MBChunk) {
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
 	r.startSignal()
 	//如果这个chunk的index和他自己的是对应的，那么广播这个。
 	err := mbc.Proof.Verify(mbc.RootHash, mbc.Data)
@@ -406,17 +420,12 @@ func (r *Replica) HandleMBChunk(mbc blockchain.MBChunk) {
 			// log.Debugf("[%v] received a microblock %x for pending proposal %x", r.ID(), mb.Hash, proposalID)
 			r.missingMicroblocks++
 			block := pd.AddMicroblock(mb)
+			delete(r.missingMBs, mb.Hash)
 			//如果这个pendinglock被填充满了，那就可以commit？
 			if block != nil {
 				// log.Debugf("[%v] a block is ready, view: %v, id: %x", r.ID(), pd.Proposal.View, pd.Proposal.ID)
-				delete(r.pendingBlockMap, mb.ProposalID)
-				delete(r.missingMBs, mb.Hash)
-				r.pendingFinishedBlockMap[block.ID] = block
-				_, ok := r.pendingCommittedBlockMap[block.ID]
-				if ok {
-					log.Debugf("commit a pendingcommitted block in way2")
-					r.processCommittedBlock(block)
-				}
+				delete(r.pendingBlockMap, proposalID)
+				r.finishDisBlock(block)
 			}
 		}
 	} else {
@@ -430,14 +439,17 @@ func (r *Replica) HandleMBChunk(mbc blockchain.MBChunk) {
 }
 
 func (r *Replica) HandleMissingMBRequest(mbr message.MissingMBRequest) {
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
 	// log.Debugf("[%v] %d missing microblocks request is received from %v, missing mbs are:", r.ID(), len(mbr.MissingMBList), mbr.RequesterID)
 	r.missingCounts[mbr.RequesterID] += len(mbr.MissingMBList)
 	for _, mbid := range mbr.MissingMBList {
 		found, mb := r.sm.FindMicroblock(mbid)
 		// log.Debugf("[%v] id: %x", r.ID(), mbid)
 		if found {
-			mb.IsRequested = true
-			r.Send(mbr.RequesterID, mb)
+			requested := *mb
+			requested.IsRequested = true
+			r.Send(mbr.RequesterID, &requested)
 		} else {
 			log.Errorf("[%v] a requested microblock is not found in mempool, id: %x", r.ID(), mbid)
 		}
@@ -450,8 +462,10 @@ func (r *Replica) HandleVote(vote blockchain.Vote) {
 		//log.Warningf("[%v] received a vote has lower view", r.ID())
 		return
 	}
+	r.stateMu.Lock()
 	r.totalVoteTime += time.Now().Sub(vote.Timestamp)
 	r.voteNo++
+	r.stateMu.Unlock()
 	//r.startSignal()
 	//log.Debugf("[%v] received a vote frm %v, blockID is %x", r.ID(), vote.Voter, vote.BlockID)
 	r.eventChan <- vote
@@ -467,11 +481,15 @@ func (r *Replica) HandleTmo(tmo pacemaker.TMO) {
 
 func (r *Replica) HandleAck(ack blockchain.Ack) {
 	// log.Debugf("[%v] received an ack message form %v, id: %x", r.ID(), ack.Receiver, ack.MicroblockID)
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
 	r.processAcks(&ack)
 }
 
 // handleQuery replies a query with the statistics of the node
 func (r *Replica) handleQuery(m message.Query) {
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
 	//realAveProposeTime := float64(r.totalProposeDuration.Milliseconds()) / float64(r.processedNo)
 	//aveProcessTime := float64(r.totalProcessDuration.Milliseconds()) / float64(r.processedNo)
 	//aveVoteProcessTime := float64(r.totalVoteTime.Milliseconds()) / float64(r.roundNo)
@@ -481,6 +499,7 @@ func (r *Replica) handleQuery(m message.Query) {
 	//aveRoundTime := float64(r.totalRoundTime.Milliseconds()) / float64(r.roundNo)
 	//aveProposeTime := aveRoundTime - aveProcessTime - aveVoteProcessTime
 	//latency := float64(r.totalDelay.Milliseconds()) / float64(r.latencyNo)
+	r.commitMu.Lock()
 	r.thrus += fmt.Sprintf("Time: %v s. Throughput: %v txs/s. Delay: %v ms r.totalBlockSize:%v,r.totalBroadcast%v,r.totalDecodedMBs%v,r.totalBroadCastMBAtomic%v\n",
 		time.Now().Sub(r.startTime).Seconds(), float64(r.totalCommittedTx)/time.Now().Sub(r.tmpTime).Seconds(),
 		float64(r.totalDelay.Milliseconds())/float64(r.latencyNo),
@@ -489,10 +508,11 @@ func (r *Replica) handleQuery(m message.Query) {
 	r.tmpTime = time.Now()
 	r.totalDelay = 0
 	r.latencyNo = 0
+	aveHops := float64(r.totalHops) / float64(r.totalCommittedMBs)
+	r.commitMu.Unlock()
 	aveCreationTime := float64(r.totalCreateDuration.Milliseconds()) / float64(r.proposedNo)
 	aveTxRate := float64(r.sm.TotalTx()) / time.Now().Sub(r.startTime).Seconds()
 	aveRoundTime := float64(r.totalRoundTime.Milliseconds()) / float64(r.roundNo)
-	aveHops := float64(r.totalHops) / float64(r.totalCommittedMBs)
 	aveProposeTime := float64(r.totalProposeDuration.Milliseconds()) / float64(r.receivedNo)
 	aveDisseminationTime := float64(r.totalDisseminationTime.Milliseconds()) / float64(r.totalMicroblocks)
 	aveSlowDisseminationTime := float64(r.totalSlowDisemminationDur.Milliseconds()) / float64(r.totalSlowMBs)
@@ -508,6 +528,8 @@ func (r *Replica) handleQuery(m message.Query) {
 }
 
 func (r *Replica) handleTxn(m message.Transaction) {
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
 	r.startSignal()
 	m.Timestamp = time.Now()
 	isbuilt, mb := r.sm.AddTxn(&m)
@@ -520,8 +542,8 @@ func (r *Replica) handleTxn(m message.Transaction) {
 		//}
 		r.txNoInMB = len(mb.Txns)
 		mb.Sender = r.ID()
-		r.sm.AddMicroblock(mb)
 		mb.Timestamp = time.Now()
+		r.sm.AddMicroblock(mb)
 		r.totalMicroblocks++
 		r.totalProposedMBs++
 		//if config.Configuration.Gossip == false {
@@ -586,7 +608,7 @@ func (r *Replica) handleTxn(m message.Transaction) {
 					// 	r.HandleAck(*ack)
 					// }
 					ack := blockchain.MakeAck(r.ID(), mb.Hash)
-					r.HandleAck(*ack)
+					r.processAcks(ack)
 					//根据当前的状况修改下一次事务的间隔
 					// TODO 如何自动修正一个合适的变化量
 					currentCount := r.totalBlockSize - r.totalBroadcast
@@ -714,6 +736,34 @@ func (r *Replica) pickFanoutNodes(mb *blockchain.MicroBlock) []identity.NodeID {
 
 /* Processors */
 
+// A DisMem block can receive its commit notification before or after reconstruction.
+func (r *Replica) finishDisBlock(block *blockchain.Block) {
+	r.commitMu.Lock()
+	defer r.commitMu.Unlock()
+	if _, committed := r.pendingCommittedBlockMap[block.ID]; committed {
+		delete(r.pendingCommittedBlockMap, block.ID)
+		r.processCommittedBlock(block)
+		return
+	}
+	r.pendingFinishedBlockMap[block.ID] = block
+}
+
+func (r *Replica) recordCommittedBlock(block *blockchain.Block) {
+	r.commitMu.Lock()
+	defer r.commitMu.Unlock()
+	if config.Configuration.MemType == "dis" {
+		finished := r.pendingFinishedBlockMap[block.ID]
+		if finished == nil {
+			r.pendingCommittedBlockMap[block.ID] = struct{}{}
+			return
+		}
+		delete(r.pendingFinishedBlockMap, block.ID)
+		block = finished
+	}
+	r.processCommittedBlock(block)
+}
+
+// processCommittedBlock updates commitment statistics while commitMu is held.
 func (r *Replica) processCommittedBlock(block *blockchain.Block) {
 	var txCount int
 	r.totalCommittedMBs += len(block.MicroblockList())
@@ -865,7 +915,7 @@ func (r *Replica) proposeBlock(view types.View) {
 		if block != nil {
 			// log.Debugf("[%v] a block is ready, view: %v, id: %x", r.ID(), proposal.View, proposal.ID)
 			// r.eventChan <- *block
-			r.pendingFinishedBlockMap[block.ID] = block
+			r.finishDisBlock(block)
 			_ = r.Safety.ProcessBlock(block)
 			r.voteStart = time.Now()
 			return
@@ -963,55 +1013,31 @@ func (r *Replica) GetCurrentLeader() identity.NodeID {
 	return r.Election.FindLeaderFor(r.pm.GetCurView())
 }
 
-// ListenLocalEvent listens new view and timeout events
+type localTimeout struct{}
+
+// ListenLocalEvent forwards new views and timeouts to the consensus event loop.
 func (r *Replica) ListenLocalEvent() {
-	r.lastViewTime = time.Now()
-	r.timer = time.NewTimer(r.pm.GetTimerForView())
+	timer := time.NewTimer(r.pm.GetTimerForView())
 	for {
-		r.timer.Reset(r.pm.GetTimerForView())
-	L:
-		for {
-			select {
-			case view := <-r.pm.EnteringViewEvent():
-				if view >= 2 {
-					//r.totalVoteTime += time.Now().Sub(r.voteStart)
-				}
-				// measure round time
-				now := time.Now()
-				lasts := now.Sub(r.lastViewTime)
-				r.totalRoundTime += lasts
-				r.roundNo++
-				r.lastViewTime = now
-				r.eventChan <- view
-				// log.Debugf("[%v] the last view lasts %v milliseconds, current view: %v", r.ID(), lasts.Milliseconds(), view)
-				break L
-			case <-r.timer.C:
-				r.Safety.ProcessLocalTmo(r.pm.GetCurView())
-				break L
+		select {
+		case view := <-r.pm.EnteringViewEvent():
+			if !timer.Stop() {
+				<-timer.C
 			}
+			r.eventChan <- view
+		case <-timer.C:
+			r.eventChan <- localTimeout{}
 		}
+		timer.Reset(r.pm.GetTimerForView())
 	}
 }
 
-// ListenCommittedBlocks listens committed blocks and forked blocks from the protocols
+// ListenCommittedBlocks drains protocol notifications independently of the event loop.
 func (r *Replica) ListenCommittedBlocks() {
 	for {
 		select {
 		case committedBlock := <-r.committedBlocks:
-			if config.Configuration.MemType == "dis" {
-				r.pendingCommittedBlockMap[committedBlock.ID] = struct{}{}
-				pendingBlock, exist := r.pendingFinishedBlockMap[committedBlock.ID]
-				if exist {
-					log.Debugf("commit a finished block in way1")
-					r.processCommittedBlock(pendingBlock)
-				} else {
-					log.Debugf("way0")
-				}
-
-			} else {
-				r.processCommittedBlock(committedBlock)
-			}
-
+			r.recordCommittedBlock(committedBlock)
 		case forkedBlock := <-r.forkedBlocks:
 			r.processForkedBlock(forkedBlock)
 		}
@@ -1021,7 +1047,8 @@ func (r *Replica) ListenCommittedBlocks() {
 func (r *Replica) startSignal() {
 	if !r.isStarted.Load() {
 		r.startTime = time.Now()
-		r.tmpTime = time.Now()
+		r.tmpTime = r.startTime
+		r.lastViewTime = r.startTime
 		// log.Debugf("[%v] is boosting", r.ID())
 		r.isStarted.Store(true)
 		r.start <- true
@@ -1039,26 +1066,33 @@ func (r *Replica) Start() {
 	go r.ListenCommittedBlocks()
 	go r.listenMBChunks()
 	for r.isStarted.Load() {
-		event := <-r.eventChan
-		switch v := event.(type) {
-		case types.View:
-			r.processNewView(v)
-		case blockchain.Block:
-			startProcessTime := time.Now()
-			_ = r.Safety.ProcessBlock(&v)
-			r.totalProcessDuration += time.Now().Sub(startProcessTime)
-			r.voteStart = time.Now()
-			r.processedNo++
-		case blockchain.Vote:
-			//startProcessTime := time.Now()
-			r.Safety.ProcessVote(&v)
-			//processingDuration := time.Now().Sub(startProcessTime)
-			//r.totalVoteTime += processingDuration
-			//r.voteNo++
-		case pacemaker.TMO:
-			r.Safety.ProcessRemoteTmo(&v)
-		default:
-			log.Errorf("[%v] received an unknown event %v", r.ID(), v)
-		}
+		r.processEvent(<-r.eventChan)
+	}
+}
+
+func (r *Replica) processEvent(event interface{}) {
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
+	switch v := event.(type) {
+	case types.View:
+		now := time.Now()
+		r.totalRoundTime += now.Sub(r.lastViewTime)
+		r.roundNo++
+		r.lastViewTime = now
+		r.processNewView(v)
+	case blockchain.Block:
+		startProcessTime := time.Now()
+		_ = r.Safety.ProcessBlock(&v)
+		r.totalProcessDuration += time.Now().Sub(startProcessTime)
+		r.voteStart = time.Now()
+		r.processedNo++
+	case blockchain.Vote:
+		r.Safety.ProcessVote(&v)
+	case pacemaker.TMO:
+		r.Safety.ProcessRemoteTmo(&v)
+	case localTimeout:
+		r.Safety.ProcessLocalTmo(r.pm.GetCurView())
+	default:
+		log.Errorf("[%v] received an unknown event %v", r.ID(), v)
 	}
 }
