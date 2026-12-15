@@ -3,8 +3,10 @@ package mempool
 import (
 	"bytes"
 	"container/list"
+	"crypto/sha256"
 	"encoding/gob"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"sync"
 	"time"
@@ -16,7 +18,7 @@ import (
 	"github.com/gitferry/bamboo/identity"
 	"github.com/gitferry/bamboo/message"
 	"github.com/gitferry/bamboo/utils"
-	"github.com/templexxx/reedsolomon"
+	"github.com/klauspost/reedsolomon"
 )
 
 type DisMem struct {
@@ -33,17 +35,19 @@ type DisMem struct {
 	threshhold           int // number of acks needed for a stable microblock 应当设置为2f+1
 	totalTx              int64
 	mu                   sync.Mutex
-	decodeThelshold      int //解码门限应该为f+1
+	dataShards           int
 	nodesNumber          int
+	shardSizeMultiple    int
 	identity.NodeID
-	pendingMBChunksBuffer map[crypto.Identifier]*PendingMBChunks    //已收到的chunk，但数量还不够处理门限
+	pendingMBChunksBuffer map[crypto.Identifier]*pendingMBChunks
 	chunkBuffer           map[crypto.Identifier]*blockchain.MBChunk //等待被添加到广播队列的chunk。
-	*reedsolomon.RS
+	encoder               reedsolomon.Encoder
 }
 
-type PendingMBChunks struct {
-	Indices []identity.NodeID
-	chunks  []*blockchain.MBChunk
+type pendingMBChunks struct {
+	rootHash  []byte
+	shardSize int
+	shards    map[int][]byte
 }
 
 type PendingMBAck struct {
@@ -52,8 +56,17 @@ type PendingMBAck struct {
 }
 
 // NewDisMem creates a new dis mempool
-func NewDisMem(id identity.NodeID, nodesNum int) *DisMem {
-	rs, _ := reedsolomon.New((config.GetConfig().N()-1)/3+1, config.GetConfig().N()-((config.GetConfig().N()-1)/3+1))
+func NewDisMem(id identity.NodeID, nodesNum int) (*DisMem, error) {
+	if nodesNum < 1 {
+		return nil, fmt.Errorf("DisMem requires a positive node count, got %d", nodesNum)
+	}
+	dataShards := (nodesNum-1)/3 + 1
+	parityShards := nodesNum - dataShards
+	// The encoder automatically selects Leopard GF16 above 256 total shards.
+	encoder, err := reedsolomon.New(dataShards, parityShards)
+	if err != nil {
+		return nil, fmt.Errorf("initialize Reed–Solomon with %d data and %d parity shards: %w", dataShards, parityShards, err)
+	}
 	return &DisMem{
 		bsize:                 config.GetConfig().BSize,
 		msize:                 config.GetConfig().MSize,
@@ -66,13 +79,14 @@ func NewDisMem(id identity.NodeID, nodesNum int) *DisMem {
 		txnList:               list.New(),
 		stableMBFlags:         make(map[crypto.Identifier]struct{}),
 		stableMicroblockList:  list.New(),
-		decodeThelshold:       (config.GetConfig().N()-1)/3 + 1,
+		dataShards:            dataShards,
 		nodesNumber:           nodesNum,
+		shardSizeMultiple:     encoder.(reedsolomon.Extensions).ShardSizeMultiple(),
 		NodeID:                id,
-		pendingMBChunksBuffer: make(map[crypto.Identifier]*PendingMBChunks),
+		pendingMBChunksBuffer: make(map[crypto.Identifier]*pendingMBChunks),
 		chunkBuffer:           make(map[crypto.Identifier]*blockchain.MBChunk),
-		RS:                    rs,
-	}
+		encoder:               encoder,
+	}, nil
 }
 
 // AddTxn adds a transaction and returns a microblock if msize is reached
@@ -173,58 +187,42 @@ func (dm *DisMem) AddAck(ack *blockchain.Ack) {
 	// }
 }
 
-// Dispersal
-func (dm *DisMem) GenerateMicroblockChunk(mb *blockchain.MicroBlock) []blockchain.MBChunk {
-	// allSerialized := serializeMicroBlockJSON(mb)
-	allSerialized := serializeMicroBlockGob(mb)
+// GenerateMicroblockChunk splits a microblock and adds parity and Merkle proofs.
+func (dm *DisMem) GenerateMicroblockChunk(mb *blockchain.MicroBlock) ([]blockchain.MBChunk, error) {
+	if mb == nil {
+		return nil, fmt.Errorf("cannot encode a nil microblock")
+	}
+	data, err := serializeMicroBlockGob(mb)
+	if err != nil {
+		return nil, fmt.Errorf("serialize microblock: %w", err)
+	}
 
-	totalLength := len(allSerialized)
-	chunkSize := (totalLength + dm.decodeThelshold - 1) / dm.decodeThelshold
-	// log.Debugf("allserialized len%d", len(allSerialized))
-	var serializedChunks [][]byte
-	for i := 0; i < totalLength; i += chunkSize {
-		end := i + chunkSize
-		if end > totalLength {
-			padding := make([]byte, end-totalLength)                                           // 创建填充的零字节切片
-			serializedChunks = append(serializedChunks, append(allSerialized[i:], padding...)) // 添加剩余字节和填充
-		} else {
-			serializedChunks = append(serializedChunks, allSerialized[i:end])
+	shards, err := dm.encoder.Split(data)
+	if err != nil {
+		return nil, fmt.Errorf("split microblock: %w", err)
+	}
+	if err := dm.encoder.Encode(shards); err != nil {
+		return nil, fmt.Errorf("encode microblock: %w", err)
+	}
+
+	rootHash, proofs := merkle.ProofsFromByteSlices(shards)
+	chunks := make([]blockchain.MBChunk, len(shards))
+	for i, shard := range shards {
+		index := identity.NewNodeID(i + 1)
+		if index == dm.NodeID {
+			// Keeping the local shard must not retain the encoder's shared backing buffer.
+			shard = bytes.Clone(shard)
 		}
-	}
-	chunklen := len(serializedChunks[0])
-	for i := 0; i < dm.nodesNumber-dm.decodeThelshold; i++ {
-		zeroFilledChunk := make([]byte, chunklen) // 创建一个长度为chunklen的零填充切片
-		serializedChunks = append(serializedChunks, zeroFilledChunk)
-	}
-	_ = dm.Encode(serializedChunks)
-	// 生成merkleproof
-
-	roothash, proofs := merkle.ProofsFromByteSlices(serializedChunks)
-
-	// log.Debugf("roothash:%x", roothash)
-	// err := proofs[1].Verify(roothash, serializedChunks[1])
-	// if err == nil {
-	// 	log.Debugf("verified success")
-	// } else {
-	// 	log.Debugf("veridied failed")
-	// }
-	// 为每个序列化的块构造 MBChunk
-	var mbChunks []blockchain.MBChunk
-	for i, chunk := range serializedChunks {
-		nodeID := identity.NewNodeID(i + 1) // 将索引转换为 NodeID,节点的索引号从1开始
-		mbChunk := blockchain.MBChunk{
-			MicroBlockHash: mb.Hash, //将整个 MicroBlock 的哈希与每个 chunk 关联
-			Data:           chunk,
+		chunks[i] = blockchain.MBChunk{
+			MicroBlockHash: mb.Hash,
+			Data:           shard,
 			Sender:         mb.Sender,
-			Index:          nodeID,
-			RootHash:       roothash,
+			Index:          index,
+			RootHash:       rootHash,
 			Proof:          proofs[i],
-			// 初始化其他必要的字段
 		}
-		mbChunks = append(mbChunks, mbChunk)
 	}
-
-	return mbChunks
+	return chunks, nil
 }
 
 // Retrieval
@@ -232,82 +230,71 @@ func (dm *DisMem) RetrieveMicroblock(mb *blockchain.MicroBlock) error {
 	return nil
 }
 
-func (dm *DisMem) AddMicroBlockChunk(mbc *blockchain.MBChunk) (bool, *blockchain.MicroBlock) {
+// AddMicroBlockChunk returns a microblock once enough distinct shards have arrived.
+func (dm *DisMem) AddMicroBlockChunk(mbc *blockchain.MBChunk) (*blockchain.MicroBlock, error) {
+	if mbc == nil {
+		return nil, fmt.Errorf("missing microblock shard")
+	}
+	node, err := strconv.Atoi(string(mbc.Index))
+	if err != nil || node < 1 || node > dm.nodesNumber {
+		return nil, fmt.Errorf("invalid shard index %q for %d nodes", mbc.Index, dm.nodesNumber)
+	}
+	index := node - 1
+	if len(mbc.Data) == 0 || len(mbc.Data)%dm.shardSizeMultiple != 0 {
+		return nil, fmt.Errorf("invalid shard size %d", len(mbc.Data))
+	}
+	if mbc.Proof == nil || mbc.Proof.Index != int64(index) || mbc.Proof.Total != int64(dm.nodesNumber) || len(mbc.RootHash) != sha256.Size {
+		return nil, fmt.Errorf("invalid Merkle proof metadata for shard %d", node)
+	}
+	if err := mbc.Proof.Verify(mbc.RootHash, mbc.Data); err != nil {
+		return nil, fmt.Errorf("verify shard %d: %w", node, err)
+	}
+
 	dm.mu.Lock()
 	defer dm.mu.Unlock()
-	//将chunk序号与节点序号相等的chunk保存起来，在retrieval阶段使用。
-	if mbc.Index == dm.NodeID {
-		dm.chunkBuffer[mbc.MicroBlockHash] = mbc
+
+	hash := mbc.MicroBlockHash
+	pending := dm.pendingMBChunksBuffer[hash]
+	if pending != nil && (pending.shardSize != len(mbc.Data) || !bytes.Equal(pending.rootHash, mbc.RootHash)) {
+		return nil, fmt.Errorf("shard %d does not match the pending microblock %x", node, hash)
 	}
-	//如果相应的mb以及完成了decode就无需理会了
-	_, exists := dm.microblockMap[mbc.MicroBlockHash]
-	if exists {
-		// log.Debug("existed mb")
-		return false, nil
+	if mbc.Index == dm.NodeID && dm.chunkBuffer[hash] == nil {
+		dm.chunkBuffer[hash] = mbc
 	}
-	if _, exists := dm.pendingMBChunksBuffer[mbc.MicroBlockHash]; !exists {
-		// 如果不存在，则创建一个新的PendingMBChunks实例并添加到映射中
-		// log.Debug("received the first chunk")
-		dm.pendingMBChunksBuffer[mbc.MicroBlockHash] = &PendingMBChunks{
-			Indices: []identity.NodeID{},     // 初始化IDS
-			chunks:  []*blockchain.MBChunk{}, // 初始化chunks
+	if dm.microblockMap[hash] != nil {
+		return nil, nil
+	}
+	if pending == nil {
+		pending = &pendingMBChunks{
+			rootHash:  mbc.RootHash,
+			shardSize: len(mbc.Data),
+			shards:    make(map[int][]byte),
 		}
-	} else {
-		// 如果已存在，添加MBChunk到对应的PendingMBChunks中（如果尚未添加）
-		// 检查并添加Index到IDS（如果尚未存在）
-		if !containsNodeID(dm.pendingMBChunksBuffer[mbc.MicroBlockHash].Indices, mbc.Index) {
-			dm.pendingMBChunksBuffer[mbc.MicroBlockHash].Indices = append(dm.pendingMBChunksBuffer[mbc.MicroBlockHash].Indices, mbc.Index)
-			dm.pendingMBChunksBuffer[mbc.MicroBlockHash].chunks = append(dm.pendingMBChunksBuffer[mbc.MicroBlockHash].chunks, mbc)
-		}
+		dm.pendingMBChunksBuffer[hash] = pending
 	}
-	// 如果达到门限值，则decode
-	if len(dm.pendingMBChunksBuffer[mbc.MicroBlockHash].Indices) < dm.decodeThelshold {
-		return false, nil
-	}
-	mb := dm.decodeMBChunks(mbc.MicroBlockHash)
-	//添加到内存池中，并释放这些chunk所指的内存
-	dm.microblockMap[mb.Hash] = mb
-	delete(dm.pendingMBChunksBuffer, mb.Hash)
-	return true, mb
-}
-
-func (dm *DisMem) decodeMBChunks(mbhash crypto.Identifier) *blockchain.MicroBlock {
-	pendingMBChunks := dm.pendingMBChunksBuffer[mbhash]
-	chunklength := len(pendingMBChunks.chunks[0].Data)
-	// log.Debugf("chunklenth%v,mbhash:%x", chunklength, mbhash)
-	datas := make([][]byte, dm.nodesNumber) // 索引从 0 开始，所以 +1
-	for i := range datas {
-		datas[i] = make([]byte, chunklength) // 假设每个全零切片的长度为
-	}
-	decodeThelshold := dm.decodeThelshold
-	// log.Debugf("decodethelshold:%d", decodeThelshold)
-	needreconstMap := make(map[int]struct{})
-	for i := 0; i < decodeThelshold; i++ {
-		needreconstMap[i] = struct{}{}
-	}
-	survived := make([]int, 0)
-	for _, chunk := range pendingMBChunks.chunks {
-		index, _ := strconv.Atoi(string(chunk.Index)) // 将 NodeID 转换为 int
-		datas[index-1] = chunk.Data
-		// log.Debugf("survived%d:%v", index-1, datas[index-1])
-		survived = append(survived, index-1)
-		delete(needreconstMap, index-1)
-	}
-	needreconst := make([]int, 0, len(needreconstMap))
-	for index := range needreconstMap {
-		needreconst = append(needreconst, index)
+	pending.shards[index] = mbc.Data
+	if len(pending.shards) < dm.dataShards {
+		return nil, nil
 	}
 
-	dm.Reconst(datas, survived, needreconst)
-	serializeMBdata := make([]byte, 0)
-	for i := 0; i < decodeThelshold; i++ {
-		serializeMBdata = append(serializeMBdata, datas[i]...)
+	delete(dm.pendingMBChunksBuffer, hash)
+	shards := make([][]byte, dm.nodesNumber)
+	for index, data := range pending.shards {
+		shards[index] = data
 	}
-	// log.Debugf("serializeMBdata len:%d", len(serializeMBdata))
-	mb := deserializeMicroBlockGob(serializeMBdata)
-	// log.Debugf("mb after deserilize,timestamp:%v,txns len%d", mb.Timestamp, len(mb.Txns))
-
-	return mb
+	if err := dm.encoder.ReconstructData(shards); err != nil {
+		return nil, fmt.Errorf("reconstruct microblock %x: %w", hash, err)
+	}
+	// Gob decodes one value and leaves the shard padding unread.
+	mb, err := deserializeMicroBlockGob(bytes.Join(shards[:dm.dataShards], nil))
+	if err != nil {
+		return nil, fmt.Errorf("decode microblock %x: %w", hash, err)
+	}
+	if mb.Hash != hash {
+		return nil, fmt.Errorf("reconstructed microblock hash %x does not match %x", mb.Hash, hash)
+	}
+	dm.microblockMap[hash] = mb
+	return mb, nil
 }
 
 func (dm *DisMem) FindMicroblockChunk(id crypto.Identifier) (bool, *blockchain.MBChunk) {
@@ -480,15 +467,6 @@ func (dm *DisMem) makeTxnSlice() []*message.Transaction {
 	return allTxn
 }
 
-func containsNodeID(slice []identity.NodeID, id identity.NodeID) bool {
-	for _, item := range slice {
-		if item == id {
-			return true
-		}
-	}
-	return false
-}
-
 func serializeMicroBlockJSON(mb *blockchain.MicroBlock) []byte {
 
 	// 序列化 MicroBlock 的 ProposalID, Txns, Timestamp
@@ -555,22 +533,22 @@ func deserilizeMicroBlockJson(serializedMB []byte, mbhash crypto.Identifier) *bl
 }
 
 // serializeMicroBlockGob 使用 Gob 对 MicroBlock 进行序列化
-func serializeMicroBlockGob(mb *blockchain.MicroBlock) []byte {
+func serializeMicroBlockGob(mb *blockchain.MicroBlock) ([]byte, error) {
 	var buffer bytes.Buffer
 	encoder := gob.NewEncoder(&buffer)
 	if err := encoder.Encode(mb); err != nil {
-		return nil
+		return nil, err
 	}
-	return buffer.Bytes()
+	return buffer.Bytes(), nil
 }
 
 // deserializeMicroBlockGob 使用 Gob 对序列化数据进行反序列化
-func deserializeMicroBlockGob(serializedData []byte) *blockchain.MicroBlock {
+func deserializeMicroBlockGob(serializedData []byte) (*blockchain.MicroBlock, error) {
 	var mb blockchain.MicroBlock
 	buffer := bytes.NewBuffer(serializedData)
 	decoder := gob.NewDecoder(buffer)
 	if err := decoder.Decode(&mb); err != nil {
-		return nil
+		return nil, err
 	}
 	//Gob似乎会把空切片序列化为nil，需要手动设置一下
 	for _, tx := range mb.Txns {
@@ -578,5 +556,5 @@ func deserializeMicroBlockGob(serializedData []byte) *blockchain.MicroBlock {
 			tx.Command.Value = []byte{}
 		}
 	}
-	return &mb
+	return &mb, nil
 }

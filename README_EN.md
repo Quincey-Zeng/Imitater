@@ -35,7 +35,7 @@ This project is based on the original [Bamboo-Stratus](https://github.com/gitfer
 
 ### Prerequisites
 
-1. Install [Go 1.14+](https://golang.org/dl/)
+1. Install [Go 1.24+](https://go.dev/dl/)
 
 2. Clone or download the source code
 
@@ -82,7 +82,7 @@ Modify `config.json` (or use `local_config.json`). Key parameters:
   "msize": 20,               // Microblock size in bytes
   "memsize": 1000,           // Mempool capacity
   "mem_type": "dis",         // ← Key: use our DisMem implementation
-  "threshold": 3,            // Decoding threshold
+  "threshold": 3,            // General policy setting
 
   "benchmark": {
     "T": 120,                // Experiment duration (seconds)
@@ -134,6 +134,8 @@ This displays throughput, latency, view time, and other statistics.
 
 ### Reed-Solomon Chunking Mechanism
 
+For `N` nodes, DisMem uses `floor((N-1)/3)+1` data shards and uses the remaining shards for parity. Above 256 shards, it uses Leopard GF16 and pads each shard to a multiple of 64 bytes. A 1,000-node cluster uses 334 data shards and 666 parity shards. Upgrade all nodes to the same encoder version because shards from the previous encoder are incompatible.
+
 1. **Dispersal Phase** (Proposer)
    - Generate microblock after receiving sufficient transactions
    - Serialize microblock using Gob encoding
@@ -160,7 +162,6 @@ This displays throughput, latency, view time, and other statistics.
 | `N` | Total number of nodes | 4, 7, 13, 16 |
 | `byzNo` | Number of Byzantine nodes | 0 (for experiments) |
 | `Q` | Acknowledgment threshold (2f+1) | 3 (for 4 nodes) |
-| `threshold` | Decoding threshold (f+1) | 2 (for 4 nodes) |
 | `bsize` | Microblocks per proposal | 20 |
 | `msize` | Microblock size in bytes | 20-1000 |
 | `mem_type` | Mempool type | `"dis"` |
@@ -206,7 +207,7 @@ The browser query page shows:
 
 ### Environment Setup
 
-1. **Ensure Go version >= 1.14**
+1. **Ensure Go version >= 1.24**
    ```bash
    go version
    ```

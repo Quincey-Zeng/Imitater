@@ -23,7 +23,10 @@ func initReplica(id identity.NodeID, isByz bool) {
 		log.Infof("node %v is Byzantine", id)
 	}
 
-	r := replica.NewReplica(id, *algorithm, isByz)
+	r, err := replica.NewReplica(id, *algorithm, isByz)
+	if err != nil {
+		log.Fatalf("cannot initialize node %v: %v", id, err)
+	}
 	r.Start()
 }
 

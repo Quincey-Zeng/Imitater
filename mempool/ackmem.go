@@ -363,14 +363,14 @@ func (am *AckMem) makeTxnSlice() []*message.Transaction {
 	return allTxn
 }
 
-func (am *AckMem) GenerateMicroblockChunk(mb *blockchain.MicroBlock) []blockchain.MBChunk {
-	return nil
+func (am *AckMem) GenerateMicroblockChunk(mb *blockchain.MicroBlock) ([]blockchain.MBChunk, error) {
+	return nil, errDispersalUnavailable
 }
 func (am *AckMem) RetrieveMicroblock(mb *blockchain.MicroBlock) error {
 	return nil
 }
-func (am *AckMem) AddMicroBlockChunk(mbc *blockchain.MBChunk) (bool, *blockchain.MicroBlock) {
-	return false, nil
+func (am *AckMem) AddMicroBlockChunk(mbc *blockchain.MBChunk) (*blockchain.MicroBlock, error) {
+	return nil, errDispersalUnavailable
 }
 func (am *AckMem) FindMicroblockChunk(id crypto.Identifier) (bool, *blockchain.MBChunk) {
 	return false, nil

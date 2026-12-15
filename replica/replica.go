@@ -101,10 +101,15 @@ type Replica struct {
 }
 
 // NewReplica creates a new replica instance
-func NewReplica(id identity.NodeID, alg string, isByz bool) *Replica {
+func NewReplica(id identity.NodeID, alg string, isByz bool) (*Replica, error) {
 	// log.Debugf("new replica")
-	r := new(Replica)
+	r := &Replica{nodesNumber: config.Configuration.N()}
 	if config.Configuration.MemType == "dis" {
+		sm, err := mempool.NewDisMem(id, r.nodesNumber)
+		if err != nil {
+			return nil, err
+		}
+		r.sm = sm
 		r.Node = node.NewSyncNode(id, isByz)
 	} else {
 		r.Node = node.NewNode(id, isByz)
@@ -138,7 +143,6 @@ func NewReplica(id identity.NodeID, alg string, isByz bool) *Replica {
 	r.otherMBChan = make(chan blockchain.MicroBlock, 1024)
 	r.mbSentNodes = make(map[crypto.Identifier]bitmap.Bitmap)
 	r.limiter = limiter.NewBucket(time.Duration(config.Configuration.FillInterval)*time.Millisecond, int64(config.Configuration.Capacity))
-	r.nodesNumber = config.GetConfig().N()
 	r.disperseCount = 0
 	r.totalDecodedMB = 0
 	r.broadcastMBChunkChan = make(chan *blockchain.MBChunk, 100)
@@ -154,8 +158,6 @@ func NewReplica(id identity.NodeID, alg string, isByz bool) *Replica {
 	//	r.sm = mempool.NewTimemem()
 	case "ack":
 		r.sm = mempool.NewAckMem()
-	case "dis":
-		r.sm = mempool.NewDisMem(id, r.nodesNumber)
 	}
 	r.Register(blockchain.Proposal{}, r.HandleProposal)
 	r.Register(blockchain.MicroBlock{}, r.HandleMicroblock)
@@ -192,7 +194,7 @@ func NewReplica(id identity.NodeID, alg string, isByz bool) *Replica {
 	default:
 		r.Safety = hotstuff.NewHotStuff(r.Node, r.pm, r.Election, r.committedBlocks, r.forkedBlocks)
 	}
-	return r
+	return r, nil
 }
 
 /* Message Handlers */
@@ -365,31 +367,19 @@ func (r *Replica) handleMicroblock(mb blockchain.MicroBlock) *blockchain.Block {
 func (r *Replica) HandleMBChunk(mbc blockchain.MBChunk) {
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
-	r.startSignal()
-	//如果这个chunk的index和他自己的是对应的，那么广播这个。
-	err := mbc.Proof.Verify(mbc.RootHash, mbc.Data)
+	mb, err := r.sm.AddMicroBlockChunk(&mbc)
 	if err != nil {
-		log.Debugf("merkle verification failed")
+		log.Warningf("[%v] cannot accept microblock shard: %v", r.ID(), err)
+		return
 	}
+	r.startSignal()
 	if mbc.Index == r.ID() {
-		//如果chunkid与nodeid相当，则回复ack消息。
-		// leader := r.GetCurrentLeader()
-		// ack := blockchain.MakeAck(r.ID(), mbc.MicroBlockHash)
-		// if leader != r.ID() {
-		// 	r.Send(leader, blockchain.MakeAck(r.ID(), mbc.MicroBlockHash))
-		// 	// r.highPriorityChan <- *ack
-		// } else {
-		// 	r.HandleAck(*ack)
-		// }
 		r.Send(mbc.Sender, blockchain.MakeAck(r.ID(), mbc.MicroBlockHash))
 	}
-	// ack
-	// log.Debugf("received a mbc")
-	added, mb := r.sm.AddMicroBlockChunk(&mbc)
 	// 这个kickOff是做什么的，有什么用，需要一定放在这里吗
 	// 事实表明，一定得放在这里。反正在ABCD里面靠这一行来启动
 	defer r.kickOff()
-	if !added {
+	if mb == nil {
 		return
 	}
 	//这一步似乎可以去掉，totalredunant的统计似乎没有作用。
@@ -582,16 +572,22 @@ func (r *Replica) handleTxn(m message.Transaction) {
 						// time.Sleep(leftInterval)
 					}
 					r.lastDisseminationTime = time.Now() // update time
+					mbChunks, err := r.sm.GenerateMicroblockChunk(mb)
+					if err != nil {
+						log.Errorf("[%v] cannot disperse microblock %x: %v", r.ID(), mb.Hash, err)
+						return
+					}
 					lenMBCM := len(r.tmpMicroBlockCheckMap)
 					r.tmpMicroBlockCheckMap[mb.Hash] = struct{}{}
-					// log.Debugf("Generate and Disperse a microblock")
-					mbChunks := r.sm.GenerateMicroblockChunk(mb)
 					for _, chunk := range mbChunks {
 						if chunk.Index != r.ID() {
 							// r.highPriorityChan <- chunk
 							r.Send(chunk.Index, chunk)
 						} else {
-							r.sm.AddMicroBlockChunk(&chunk)
+							if _, err := r.sm.AddMicroBlockChunk(&chunk); err != nil {
+								log.Errorf("[%v] cannot store local shard for microblock %x: %v", r.ID(), mb.Hash, err)
+								return
+							}
 						}
 						//todo这里还要把chunk添加到本地队列以待广播
 					}

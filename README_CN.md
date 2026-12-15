@@ -35,7 +35,7 @@
 
 ### 环境准备
 
-1. 安装 [Go 1.14+](https://golang.org/dl/)
+1. 安装 [Go 1.24+](https://go.dev/dl/)
 
 2. 克隆或下载项目源码
 
@@ -82,7 +82,7 @@ go build ../client
   "msize": 20,               // microblock 字节大小
   "memsize": 1000,           // mempool 容量
   "mem_type": "dis",         // ← 关键：使用我们的 DisMem 版本
-  "threshold": 3,            // 解码门限
+  "threshold": 3,            // 通用策略配置
 
   "benchmark": {
     "T": 120,                // 实验时长（秒）
@@ -134,6 +134,8 @@ http://127.0.0.1:8070/query
 
 ### Reed-Solomon 分片机制
 
+DisMem 根据节点数 `N` 取 `floor((N-1)/3)+1` 个数据分片，其余为校验分片。超过 256 片时使用 Leopard GF16，分片长度填充到 64 字节的整数倍。1,000 个节点对应 334 个数据片和 666 个校验片。升级时，每个节点都需要使用同一版本的编码器，旧版分片与新版不兼容。
+
 1. **分片阶段**（Proposer）
    - 收到足够交易后生成 microblock
    - 用 Gob 序列化 microblock
@@ -160,7 +162,6 @@ http://127.0.0.1:8070/query
 | `N` | 节点总数 | 4, 7, 13, 16 |
 | `byzNo` | 拜占庭节点数 | 0（实验时） |
 | `Q` | 确认门限 (2f+1) | 3 (4节点时) |
-| `threshold` | 解码门限 (f+1) | 2 (4节点时) |
 | `bsize` | 每提案 microblock 数 | 20 |
 | `msize` | microblock 字节大小 | 20-1000 |
 | `mem_type` | mempool 类型 | `"dis"` |
@@ -208,7 +209,7 @@ python3 zipfian.py
 
 ### 运行前检查
 
-1. **确保 Go 版本 >= 1.14**
+1. **确保 Go 版本 >= 1.24**
    ```bash
    go version
    ```

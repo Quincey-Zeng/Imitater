@@ -1,11 +1,15 @@
 package mempool
 
 import (
+	"errors"
+
 	"github.com/gitferry/bamboo/blockchain"
 	"github.com/gitferry/bamboo/crypto"
 	"github.com/gitferry/bamboo/identity"
 	"github.com/gitferry/bamboo/message"
 )
+
+var errDispersalUnavailable = errors.New("microblock dispersal requires DisMem")
 
 type SharedMempool interface {
 	// AddTxn adds a new transaction and returns a microblock if sufficient
@@ -46,13 +50,13 @@ type SharedMempool interface {
 
 	RemainingMB() int64
 	// Dispersal
-	GenerateMicroblockChunk(mb *blockchain.MicroBlock) []blockchain.MBChunk
+	GenerateMicroblockChunk(mb *blockchain.MicroBlock) ([]blockchain.MBChunk, error)
 
 	//Retrieval
 	RetrieveMicroblock(mb *blockchain.MicroBlock) error
 
-	//AddMicroBlockChunk
-	AddMicroBlockChunk(mb *blockchain.MBChunk) (bool, *blockchain.MicroBlock)
+	// AddMicroBlockChunk returns a reconstructed microblock when enough shards arrive.
+	AddMicroBlockChunk(chunk *blockchain.MBChunk) (*blockchain.MicroBlock, error)
 
 	// Find microblockchunk
 	FindMicroblockChunk(id crypto.Identifier) (bool, *blockchain.MBChunk)

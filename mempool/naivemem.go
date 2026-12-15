@@ -234,15 +234,15 @@ func (nm *NaiveMem) makeTxnSlice() []*message.Transaction {
 	}
 	return allTxn
 }
-func (nm *NaiveMem) GenerateMicroblockChunk(mb *blockchain.MicroBlock) []blockchain.MBChunk {
-	return nil
+func (nm *NaiveMem) GenerateMicroblockChunk(mb *blockchain.MicroBlock) ([]blockchain.MBChunk, error) {
+	return nil, errDispersalUnavailable
 }
 func (nm *NaiveMem) RetrieveMicroblock(mb *blockchain.MicroBlock) error {
 	return nil
 }
 
-func (nm *NaiveMem) AddMicroBlockChunk(mb *blockchain.MBChunk) (bool, *blockchain.MicroBlock) {
-	return false, nil
+func (nm *NaiveMem) AddMicroBlockChunk(mb *blockchain.MBChunk) (*blockchain.MicroBlock, error) {
+	return nil, errDispersalUnavailable
 }
 
 func (nm *NaiveMem) FindMicroblockChunk(id crypto.Identifier) (bool, *blockchain.MBChunk) {
