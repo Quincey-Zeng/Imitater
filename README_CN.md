@@ -98,6 +98,8 @@ go build ../client
 - `"ack"`: 基于确认的实现（需要收到足够 ack 才稳定）
 - `"dis"`: **我们的 Reed-Solomon 分片实现**
 
+在 JSON 中用 `hasher` 选择区块、微块和交易 ID 的哈希算法。可选值为 `sha3_256`（默认，标准 SHA3-256）、`sm3`（GB/T 32905-2016）和 `keccak_256`（legacy Keccak-256）。验收要求 SHA3-256 时使用 `sha3_256`。同一集群的节点须使用相同的值，切换算法会改变 ID。
+
 #### 4. 启动服务器
 
 ```bash

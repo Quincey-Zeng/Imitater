@@ -1,15 +1,16 @@
 module github.com/gitferry/bamboo
 
-go 1.24
+go 1.24.0
 
 require (
+	github.com/emmansun/gmsm v0.43.0
 	github.com/ethereum/go-ethereum v1.9.16
 	github.com/kelindar/bitmap v1.1.4
 	github.com/klauspost/reedsolomon v1.14.2
 	github.com/stretchr/testify v1.7.0
 	github.com/tendermint/tendermint v0.34.14
 	go.uber.org/atomic v1.7.0
-	golang.org/x/crypto v0.0.0-20201117144127-c1f2f97bffc9
+	golang.org/x/crypto v0.48.0
 	gopkg.in/check.v1 v1.0.0-20190902080502-41f04d3bba15
 )
 
@@ -22,6 +23,6 @@ require (
 	github.com/petermattis/goid v0.0.0-20180202154549-b0b1615b78e5 // indirect
 	github.com/pmezard/go-difflib v1.0.0 // indirect
 	github.com/sasha-s/go-deadlock v0.2.1-0.20190427202633-1595213edefa // indirect
-	golang.org/x/sys v0.30.0 // indirect
+	golang.org/x/sys v0.41.0 // indirect
 	gopkg.in/yaml.v3 v3.0.0-20200313102051-9f266ea9e77c // indirect
 )

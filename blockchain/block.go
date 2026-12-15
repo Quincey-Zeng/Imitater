@@ -189,6 +189,11 @@ func (mbc MBChunk) String() string {
 }
 
 func (p *Proposal) makeID(nodeID identity.NodeID) {
+	p.ID = p.hash()
+	p.Sig, _ = crypto.PrivSign(crypto.IDToByte(p.ID), nodeID, nil)
+}
+
+func (p *Proposal) hash() crypto.Identifier {
 	raw := &rawProposal{
 		View:     p.View,
 		QC:       p.QC,
@@ -196,8 +201,7 @@ func (p *Proposal) makeID(nodeID identity.NodeID) {
 		Payload:  p.HashList,
 		PrevID:   p.PrevID,
 	}
-	p.ID = crypto.MakeID(raw)
-	p.Sig, _ = crypto.PrivSign(crypto.IDToByte(p.ID), nodeID, nil)
+	return crypto.MakeID(raw)
 }
 
 func (mb *MicroBlock) hash() crypto.Identifier {

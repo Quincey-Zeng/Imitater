@@ -98,6 +98,8 @@ Modify `config.json` (or use `local_config.json`). Key parameters:
 - `"ack"`: Acknowledgment-based implementation (requires sufficient acks for stability)
 - `"dis"`: **Our Reed-Solomon chunking implementation**
 
+Set `hasher` in the JSON configuration to choose the hash for block, microblock, and transaction IDs. Use `sha3_256` for standard SHA3-256 (the default), `sm3` for GB/T 32905-2016, or `keccak_256` for legacy Keccak-256. All nodes in a cluster must use the same setting. Changing the algorithm changes the IDs.
+
 #### 4. Start Server
 
 ```bash

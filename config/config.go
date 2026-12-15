@@ -71,7 +71,7 @@ type Config struct {
 	ZipfianS float64 `json:"zipfian_s"` // zipfian s parameter
 	ZipfianV float64 `json:"zipfian_v"` // zipfian v parameter
 
-	hasher string
+	Hasher string `json:"hasher"` // algorithm for consensus identifiers
 	signer string
 
 	// for future implementation
@@ -138,7 +138,7 @@ func MakeDefaultConfig() Config {
 		BufferSize:     1024,
 		ChanBufferSize: 1024,
 		MultiVersion:   false,
-		hasher:         "sha3_256",
+		Hasher:         "sha3_256",
 		signer:         "ECDSA_P256",
 		//Benchmark:      DefaultBConfig(),
 	}
@@ -176,9 +176,9 @@ func (c Config) N() int {
 	return c.n
 }
 
-// GetHash returns the hashing scheme of the configuration
+// GetHashScheme returns the configured identifier hash algorithm.
 func (c Config) GetHashScheme() string {
-	return c.hasher
+	return c.Hasher
 }
 
 func (c Config) GetSignatureScheme() string {
