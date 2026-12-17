@@ -126,6 +126,9 @@ type transport struct {
 }
 
 func (t *transport) Send(m interface{}) {
+	if shared, ok := m.(*BroadcastMessage); ok && t.Scheme() != "tcp" {
+		m = shared.message
+	}
 	t.send <- m
 }
 
@@ -140,33 +143,6 @@ func (t *transport) Close() {
 
 func (t *transport) Scheme() string {
 	return t.uri.Scheme
-}
-
-func (t *transport) Dial() error {
-	conn, err := net.Dial(t.Scheme(), t.uri.Host)
-	if err != nil {
-		return err
-	}
-	t.startSendingTime = time.Now()
-
-	go func(conn net.Conn) {
-		// w := bufio.NewWriter(conn)
-		// codec := NewCodec(config.Codec, conn)
-		encoder := gob.NewEncoder(conn)
-		defer conn.Close()
-		for m := range t.send {
-			err := encoder.Encode(&m)
-			if err != nil {
-				log.Error(err)
-			}
-			var buf bytes.Buffer
-			enc := gob.NewEncoder(&buf)
-			enc.Encode(&m)
-			t.recordSentBytes(buf.Len())
-		}
-	}(conn)
-
-	return nil
 }
 
 func (t *transport) recordSentBytes(n int) {
@@ -197,60 +173,6 @@ func (t *transport) RecvBitsCount() int64 {
 	t.totalRecvBits = 0
 	t.startRecvTime = time.Now()
 	return rate
-}
-
-/*
-*****************************
-/*     TCP communication      *
-/*****************************
-*/
-type tcp struct {
-	*transport
-}
-
-func (t *tcp) Listen() {
-	log.Debug("start listening ", t.uri.Port())
-	listener, err := net.Listen("tcp", ":"+t.uri.Port())
-	if err != nil {
-		log.Fatal("TCP Listener error: ", err)
-	}
-	t.startRecvTime = time.Now()
-
-	go func(listener net.Listener) {
-		defer listener.Close()
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				log.Error("TCP Accept error: ", err)
-				continue
-			}
-
-			go func(conn net.Conn) {
-				// codec := NewCodec(config.Codec, conn)
-				decoder := gob.NewDecoder(conn)
-				defer conn.Close()
-				//r := bufio.NewReader(conn)
-				for {
-					select {
-					case <-t.close:
-						return
-					default:
-						var m interface{}
-						err := decoder.Decode(&m)
-						if err != nil {
-							log.Error(err)
-							continue
-						}
-						t.recv <- m
-						var buf bytes.Buffer
-						enc := gob.NewEncoder(&buf)
-						enc.Encode(&m)
-						t.recordRecvBytes(buf.Len())
-					}
-				}
-			}(conn)
-		}
-	}(listener)
 }
 
 /*

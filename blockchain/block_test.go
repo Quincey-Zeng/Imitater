@@ -3,6 +3,7 @@ package blockchain
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/gitferry/bamboo/crypto"
 	"github.com/gitferry/bamboo/identity"
@@ -39,6 +40,36 @@ func TestProposalHashScheme(t *testing.T) {
 		t.Run(test.scheme, func(t *testing.T) {
 			require.NoError(t, crypto.SetIDHashScheme(test.scheme))
 			require.Equal(t, test.id, fmt.Sprintf("%x", p.hash()))
+		})
+	}
+}
+
+func TestProposalCommitDelay(t *testing.T) {
+	proposedAt := time.Unix(100, 0)
+	for _, tt := range []struct {
+		name        string
+		proposedAt  time.Time
+		committedAt time.Time
+		hasPayload  bool
+		wantSample  bool
+	}{
+		{"nonempty proposal", proposedAt, proposedAt.Add(250 * time.Millisecond), true, true},
+		{"empty proposal", proposedAt, proposedAt.Add(time.Second), false, false},
+		{"pending commit", proposedAt, time.Time{}, true, false},
+		{"missing proposal timestamp", time.Time{}, proposedAt, true, false},
+		{"clock skew", proposedAt, proposedAt.Add(-time.Millisecond), true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			block := &Block{
+				BlockHeader:            BlockHeader{Timestamp: tt.proposedAt},
+				committedAt:            tt.committedAt,
+				hasProposedMicroblocks: tt.hasPayload,
+			}
+			delay, sampled := block.ProposalCommitDelay()
+			require.Equal(t, tt.wantSample, sampled)
+			if tt.wantSample {
+				require.Equal(t, 250*time.Millisecond, delay)
+			}
 		})
 	}
 }

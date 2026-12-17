@@ -2,6 +2,8 @@ package blockchain
 
 import (
 	"fmt"
+	"time"
+
 	"github.com/gitferry/bamboo/crypto"
 	"github.com/gitferry/bamboo/types"
 )
@@ -95,6 +97,10 @@ func (bc *BlockChain) CommitBlock(id crypto.Identifier, view types.View) ([]*Blo
 	}
 	bc.prunedBlockNo += prunedNo
 
+	committedAt := time.Now()
+	for _, block := range committedBlocks {
+		block.committedAt = committedAt
+	}
 	return committedBlocks, forkedBlocks, nil
 }
 

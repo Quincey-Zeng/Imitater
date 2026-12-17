@@ -59,6 +59,8 @@ type Replica struct {
 	totalProposeDuration      time.Duration
 	totalDisseminationTime    time.Duration
 	totalDelay                time.Duration
+	totalProposalCommitMS     float64
+	proposalCommitSamples     int
 	totalRoundTime            time.Duration
 	totalVoteTime             time.Duration
 	totalSlowDisemminationDur time.Duration
@@ -490,14 +492,17 @@ func (r *Replica) handleQuery(m message.Query) {
 	//aveProposeTime := aveRoundTime - aveProcessTime - aveVoteProcessTime
 	//latency := float64(r.totalDelay.Milliseconds()) / float64(r.latencyNo)
 	r.commitMu.Lock()
-	r.thrus += fmt.Sprintf("Time: %v s. Throughput: %v txs/s. Delay: %v ms r.totalBlockSize:%v,r.totalBroadcast%v,r.totalDecodedMBs%v,r.totalBroadCastMBAtomic%v\n",
+	r.thrus += fmt.Sprintf("Time: %v s. Throughput: %v txs/s. Proposal-to-commit delay: %s (%d nonempty blocks). Transaction ingress-to-data-ready commit delay: %s (%d transactions). r.totalBlockSize:%v,r.totalBroadcast%v,r.totalDecodedMBs%v,r.totalBroadCastMBAtomic%v\n",
 		time.Now().Sub(r.startTime).Seconds(), float64(r.totalCommittedTx)/time.Now().Sub(r.tmpTime).Seconds(),
-		float64(r.totalDelay.Milliseconds())/float64(r.latencyNo),
+		formatMeanDelay(r.totalProposalCommitMS, r.proposalCommitSamples), r.proposalCommitSamples,
+		formatMeanDelay(float64(r.totalDelay)/float64(time.Millisecond), r.latencyNo), r.latencyNo,
 		r.totalBlockSize, r.totalBroadcast, r.totalDecodedMB, r.totalBroadcastMB.Load())
 	r.totalCommittedTx = 0
 	r.tmpTime = time.Now()
 	r.totalDelay = 0
 	r.latencyNo = 0
+	r.totalProposalCommitMS = 0
+	r.proposalCommitSamples = 0
 	aveHops := float64(r.totalHops) / float64(r.totalCommittedMBs)
 	r.commitMu.Unlock()
 	aveCreationTime := float64(r.totalCreateDuration.Milliseconds()) / float64(r.proposedNo)
@@ -515,6 +520,13 @@ func (r *Replica) handleQuery(m message.Query) {
 	status := fmt.Sprintf("Ave. View Time: %vms\nAve. Propose Time: %vms\nAve. Dissemination Time: %vms, slow dissemination time: %v\nAve. Creation Time: %v, a proposal contains %v microblocks\nAve. Vote Time: %vms\nAve. Tx Rate: %v\nAve. MB Rate: %v, an MB contains %v txs\nRedundant microblocks:%v\nTotal microblocks: %v, Remaining microblocks: %v\nTotal missing microblocks: %v\nTotoal proposed microblocks:%v\nAve. hops:%v\nSend Rate: %v Mbps\nRecv Rate: %v Mbps\nTotal txs: %v, Remaining txs: %v\n%s\n",
 		aveRoundTime, aveProposeTime, aveDisseminationTime, aveSlowDisseminationTime, aveCreationTime, aveBlockSize, aveVoteTime, aveTxRate, mbRate, r.txNoInMB, r.totalRedundantMBs, r.sm.TotalMB(), r.sm.RemainingMB(), r.missingMicroblocks, r.totalProposedMBs, aveHops, r.SendRate(), r.RecvRate(), r.sm.TotalTx(), r.sm.RemainingTx(), r.thrus)
 	m.Reply(message.QueryReply{Info: status})
+}
+
+func formatMeanDelay(totalMilliseconds float64, samples int) string {
+	if samples == 0 {
+		return "N/A"
+	}
+	return fmt.Sprintf("%.3f ms", totalMilliseconds/float64(samples))
 }
 
 func (r *Replica) handleTxn(m message.Transaction) {
@@ -747,6 +759,12 @@ func (r *Replica) finishDisBlock(block *blockchain.Block) {
 func (r *Replica) recordCommittedBlock(block *blockchain.Block) {
 	r.commitMu.Lock()
 	defer r.commitMu.Unlock()
+	if delay, ok := block.ProposalCommitDelay(); ok {
+		r.totalProposalCommitMS += float64(delay) / float64(time.Millisecond)
+		r.proposalCommitSamples++
+		log.Infof("[%v] proposal committed, view: %v, id: %x, proposal_to_commit_ns: %d",
+			r.ID(), block.View, block.ID, delay.Nanoseconds())
+	}
 	if config.Configuration.MemType == "dis" {
 		finished := r.pendingFinishedBlockMap[block.ID]
 		if finished == nil {

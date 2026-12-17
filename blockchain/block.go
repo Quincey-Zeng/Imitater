@@ -27,7 +27,9 @@ type BlockHeader struct {
 
 type Block struct {
 	BlockHeader
-	payload *Payload
+	payload                *Payload
+	hasProposedMicroblocks bool
+	committedAt            time.Time
 }
 
 type Payload struct {
@@ -109,6 +111,14 @@ func (b *Block) MicroblockList() []*MicroBlock {
 	return b.payload.MicroblockList
 }
 
+// ProposalCommitDelay measures broadcast to local consensus commit for a nonempty proposal.
+func (b *Block) ProposalCommitDelay() (time.Duration, bool) {
+	if !b.hasProposedMicroblocks || b.Timestamp.IsZero() || b.committedAt.IsZero() || b.committedAt.Before(b.Timestamp) {
+		return 0, false
+	}
+	return b.committedAt.Sub(b.Timestamp), true
+}
+
 func (pl *Payload) GenerateHashList() []crypto.Identifier {
 	hashList := make([]crypto.Identifier, 0)
 	for _, mb := range pl.MicroblockList {
@@ -150,8 +160,9 @@ func (mb *MicroBlock) AddSentNodes(nodes []identity.NodeID) {
 // BuildBlock fills microblocks to make a block
 func BuildBlock(proposal *Proposal, payload *Payload) *Block {
 	return &Block{
-		BlockHeader: proposal.BlockHeader,
-		payload:     payload,
+		BlockHeader:            proposal.BlockHeader,
+		payload:                payload,
+		hasProposedMicroblocks: len(proposal.HashList) > 0,
 	}
 }
 

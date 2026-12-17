@@ -25,3 +25,13 @@ server.*.log
 # vendor/
 .idea/
 .DS_Store
+
+# Local deployment inventory and generated files
+*.pem
+*.key
+.env
+/output/
+/bin/**/ips.txt
+/bin/**/*ips*.txt
+/bin/**/clients.txt
+/bin/**/server_auth.*

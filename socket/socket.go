@@ -200,22 +200,24 @@ func (s *socket) MulticastQuorum(nodes []identity.NodeID, m interface{}) {
 	if nodes == nil {
 		return
 	}
+	shared := transport.NewBroadcastMessage(m)
 
 	for _, id := range nodes {
 		if id == s.id {
 			continue
 		}
-		s.Send(id, m)
+		s.Send(id, shared)
 	}
 }
 
 func (s *socket) Broadcast(m interface{}) {
 	//log.Debugf("node %s broadcasting message %+v", s.id, m)
+	shared := transport.NewBroadcastMessage(m)
 	for id := range s.addresses {
 		if id == s.id {
 			continue
 		}
-		s.Send(id, m)
+		s.Send(id, shared)
 	}
 	//log.Debugf("node %s done  broadcasting message %+v", s.id, m)
 }
